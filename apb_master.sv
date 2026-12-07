@@ -13,26 +13,29 @@ module apb_master #(
     input  logic                   rw_i,       //! 1 = Write, 0 = Read
 
     // Write Data Interface
-    input  logic [ADDR_WIDTH-1  :0]   PADDR_i,  //! wirte address
+    input  logic [ADDR_WIDTH-1  :0]   PADDR_i,  //! Write address
     input  logic [DATA_WIDTH-1  :0]  PWDATA_i,  //! Write data
-    input  logic [DATA_WIDTH/8-1:0]   PSTRB_i, 
+    input  logic [DATA_WIDTH/8-1:0]   PSTRB_i,  //! Write byte strobes
 
     // Read Data Interface
     input  logic [ADDR_WIDTH-1:0]  rd_addr_i,  //! Read address
     output logic [DATA_WIDTH-1:0]  rd_data_o,  //! Read data (captured from slave)
+    output logic                   slverr_o,   //! PSLVERR of the last completed transfer
 
     // APB Slave Interface
     input  logic                    PREADY,     //! Slave ready signal
     input  logic [DATA_WIDTH-1:0]   PRDATA,     //! Read data from slave
+    input  logic                    PSLVERR,    //! Slave error response
     output logic                    PSELx,       //! Peripheral select
     output logic                    PENABLE,    //! Transfer enable
     output logic                    PWRITE,     //! Write/Read control
     output logic [ADDR_WIDTH-1:0]   PADDR,      //! Address bus
-    output logic [DATA_WIDTH-1:0]   PWDATA      //! Write data bus
+    output logic [DATA_WIDTH-1:0]   PWDATA,     //! Write data bus
+    output logic [DATA_WIDTH/8-1:0] PSTRB       //! Write strobes
   );
 
   //----------------------------------------------
-  //! State Encoding (One-Hot for Robustness)
+  //! State Encoding
   //----------------------------------------------
   typedef enum logic [1:0] {
             IDLE   = 2'b01,
@@ -89,28 +92,31 @@ module apb_master #(
   begin
     if (!PRESETn)
     begin
-      PSEL     <= 1'b0;
+      PSELx    <= 1'b0;
       PENABLE  <= 1'b0;
       PWRITE   <= 1'b0;
       PADDR    <= {ADDR_WIDTH{1'b0}};
       PWDATA   <= {DATA_WIDTH{1'b0}};
+      PSTRB    <= '0;
     end
     else
     begin
       case (next_state)
         IDLE:
         begin
-          PSEL     <= 1'b0;
+          PSELx    <= 1'b0;
           PENABLE  <= 1'b0;
-          PWRITE   <= rw_i; // Pre-assert PWRITE for SETUP phase
-          PADDR    <= (rw_i) ? wr_addr_i : rd_addr_i; // Latch address
-          PWDATA   <= (rw_i) ? wr_data_i : PWDATA;    // Latch write data
         end
 
         SETUP:
         begin
-          PSEL     <= 1'b1;  // Assert PSEL in SETUP phase
+          // Latch the request in the same cycle transfer_i is seen
+          PSELx    <= 1'b1;
           PENABLE  <= 1'b0;
+          PWRITE   <= rw_i;
+          PADDR    <= (rw_i) ? PADDR_i  : rd_addr_i;
+          PWDATA   <= (rw_i) ? PWDATA_i : PWDATA;
+          PSTRB    <= (rw_i) ? PSTRB_i  : '0;   // PSTRB must be low for reads
         end
 
         ACCESS:
@@ -134,10 +140,13 @@ module apb_master #(
     if (!PRESETn)
     begin
       rd_data_captured <= {DATA_WIDTH{1'b0}};
+      slverr_o         <= 1'b0;
     end
-    else if (PREADY && !PWRITE)
+    else if (current_state == ACCESS && PREADY)
     begin
-      rd_data_captured <= PRDATA; // Capture read data on successful read
+      slverr_o <= PSLVERR;
+      if (!PWRITE)
+        rd_data_captured <= PRDATA; // Capture read data when the read completes
     end
   end
 
@@ -156,5 +165,6 @@ module apb_master #(
       $error("APB Protocol Violation: PENABLE not asserted in ACCESS state!");
     end
   end
+  // synthesis translate_on
 
 endmodule

@@ -27,7 +27,7 @@ module apb_slave # (
   localparam mem_depth = 16;
   logic [DATA_WIDTH-1 :0] mem [0:mem_depth-1];
 
-  bit add_err, addv_err,data_err;
+  logic add_err;
 
   //----------------------------------------------
   //! State Encoding 
@@ -66,8 +66,7 @@ module apb_slave # (
 //!   - `PRDATA_o`: Outputs read data during a read operation.
 //!
 //! Notes:
-//!   - Memory write logic should be moved to an `always_ff` block.
-//!   - Errors (`add_err`, `addv_err`, `data_err`) prevent invalid memory access.
+//!   - An out-of-range address (`add_err`) raises PSLVERR_o and blocks the memory access.
   always_comb begin : apb_slave_comb_logic
     // Default assignments
     PREADY_o = 1'b0;
@@ -77,7 +76,8 @@ module apb_slave # (
     case (current_state)
       IDLE: begin 
         if (PSEL_i) begin
-          next_state = (PWRITE_i) ? WRTE : READ;
+          if (PWRITE_i) next_state = WRTE;
+          else          next_state = READ;
         end else begin
           next_state = IDLE;
         end
@@ -87,7 +87,6 @@ module apb_slave # (
         if (PSEL_i && PENABLE_i) begin 
           next_state = IDLE;
           PREADY_o = 1'b1;
-          // Memory write logic should be moved to an always_ff block
         end
       end
   
@@ -95,7 +94,7 @@ module apb_slave # (
         if (PSEL_i && PENABLE_i) begin
           next_state = IDLE;
           PREADY_o = 1'b1;
-          if (!add_err && !addv_err && !data_err) 
+          if (!add_err)
             PRDATA_o = mem[PADDR_i]; // Ensure PADDR_i is within valid range
         end
       end
@@ -106,17 +105,15 @@ module apb_slave # (
     endcase
   end : apb_slave_comb_logic
 
-  // Chekcing valid values of address
-  logic av_t = (PADDR_i >= 0)? 1'b0 : 1'b1;
+  // Address out of range for the 16-entry memory
+  assign add_err   = (current_state != IDLE) && (PADDR_i >= mem_depth);
+  assign PSLVERR_o = (PSEL_i && PENABLE_i) ? add_err : 1'b0;
 
-  // Chekcing valid values of data
-  logic dv_t = (PWDATA_i >= 0)? 1'b0 : 1'b1;
-
-  assign add_err  = ((next_state[1]) && (PADDR_i >= mem_depth))? 1'b1 : 1'b0;
-  assign addv_err = ( next_state[1])? av_t : 1'b0;
-  assign data_err = ( next_state[1])? dv_t : 1'b0;
-
-  assign PSLVERR = (PSEL_i && PENABLE_i)? (add_err || addv_err || data_err) : 1'b0;
+  // Store write data in the access phase (skipped on an address error)
+  always_ff @(posedge PCLK) begin : mem_write
+    if (current_state == WRTE && PSEL_i && PENABLE_i && !add_err)
+      mem[PADDR_i] <= PWDATA_i;
+  end
 
 
 endmodule
